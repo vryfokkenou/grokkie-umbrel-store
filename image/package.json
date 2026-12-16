@@ -1,0 +1,19 @@
+{
+  "name": "grokkie-whatsapp-umbrel",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Grokkie WhatsApp connector packaged as an Umbrel app (Baileys, no browser)",
+  "main": "src/connector.mjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/connector.mjs",
+    "test": "node test/unit.mjs"
+  },
+  "dependencies": {
+    "baileys": "7.2.1",
+    "qrcode": "1.5.4"
+  }
+}

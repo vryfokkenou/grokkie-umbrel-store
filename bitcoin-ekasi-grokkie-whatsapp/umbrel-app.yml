@@ -1,0 +1,37 @@
+manifestVersion: 1
+id: bitcoin-ekasi-grokkie-whatsapp
+storage:
+  dataRoot: data
+category: social
+name: Grokkie WhatsApp
+version: "0.2.0"
+tagline: Keeps Grokkie's WhatsApp linked and talking to Grok Bot, day and night
+icon: https://raw.githubusercontent.com/vryfokkenou/grokkie-umbrel-store/main/bitcoin-ekasi-grokkie-whatsapp/icon.svg
+description: >-
+  Grokkie WhatsApp is a private app for Bitcoin Ekasi. It keeps Grokkie's WhatsApp
+  account linked as a WhatsApp linked device on this Umbrel, passes new messages to
+  Grok Bot, and sends Grok Bot's replies.
+
+
+  Replies in the test group and in chats you mark as free go out straight away.
+  Every other reply waits as a draft until you approve the exact wording.
+
+
+  The setup page is where you paste the Grok Bot webhook address and secret, link
+  WhatsApp with a code or QR code, choose free chats, see the tokens Grok Bot needs,
+  and run a wake test. The app keeps all its data in its own folder and touches
+  nothing else on this Umbrel.
+releaseNotes: >-
+  First Umbrel version.
+developer: Bitcoin Ekasi
+website: https://bitcoinekasi.com
+dependencies: []
+repo: https://github.com/vryfokkenou/grokkie-umbrel-store
+support: https://github.com/vryfokkenou/grokkie-umbrel-store/issues
+port: 18764
+gallery: []
+path: ""
+defaultUsername: ""
+deterministicPassword: true
+submitter: Bitcoin Ekasi
+submission: https://github.com/vryfokkenou/grokkie-umbrel-store

@@ -1,0 +1,35 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: bitcoin-ekasi-grokkie-whatsapp_web_1
+      APP_PORT: 3000
+
+  web:
+    # Replace with the published multi-arch image, pinned by its index digest:
+    # ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.0@sha256:<index digest>
+    image: ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.0@sha256:REPLACE_WITH_INDEX_DIGEST
+    user: "1000:1000"
+    init: true
+    restart: on-failure
+    stop_grace_period: 20s
+    environment:
+      DATA_DIR: /data
+      UI_PORT: 3000
+      API_PORT: 8765
+      # Second lock on the setup page: Umbrel shows this password on the app's page.
+      UI_PASSWORD: ${APP_PASSWORD}
+      TZ: Africa/Johannesburg
+    ports:
+      # Grok Bot's API. Reached from the Grok Bot box over Tailscale at http://<umbrel tailscale name>:18765.
+      # Every call needs the API token, and by default only Tailscale addresses are accepted.
+      - "18765:8765"
+    volumes:
+      - ${APP_DATA_DIR}/data/connector:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8765/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
