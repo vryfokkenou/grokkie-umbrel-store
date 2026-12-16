@@ -31,7 +31,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.1
+            ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.2
             ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/vryfokkenou/grokkie-umbrel-store

@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Grokkie WhatsApp
-version: "0.2.1"
+version: "0.2.2"
 tagline: Keeps Grokkie's WhatsApp linked and talking to Grok Bot, day and night
 icon: https://raw.githubusercontent.com/vryfokkenou/grokkie-umbrel-store/main/bitcoin-ekasi-grokkie-whatsapp/icon.svg
 description: >-
@@ -22,6 +22,7 @@ description: >-
   and run a wake test. The app keeps all its data in its own folder and touches
   nothing else on this Umbrel.
 releaseNotes: >-
+  The setup page is now split into five short tabs in a menu on the left: Status, Link WhatsApp, Settings, Tests and Advanced. Status shows a short card with big plain words and a green, amber or red dot, and says what to do when something needs attention. Longer help sits behind "More info". Everything works exactly as before.
   Adds a way for Grok Bot to save the Grok Bot webhook secret through the app's API, using the approve token, so the secret never has to be typed into a chat. The secret is never shown or written to the logs.
 developer: Bitcoin Ekasi
 website: https://bitcoinekasi.com
