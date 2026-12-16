@@ -7,9 +7,7 @@ services:
       APP_PORT: 3000
 
   web:
-    # Replace with the published multi-arch image, pinned by its index digest:
-    # ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.0@sha256:<index digest>
-    image: ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.0@sha256:REPLACE_WITH_INDEX_DIGEST
+    image: ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.0@sha256:c9b3224353ef3854f797b276e5ba460fe6c3a9d20059a9bae536e054265ef1a6
     user: "1000:1000"
     init: true
     restart: on-failure
