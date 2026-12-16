@@ -1,6 +1,6 @@
 {
   "name": "grokkie-whatsapp-umbrel",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Grokkie WhatsApp connector packaged as an Umbrel app (Baileys, no browser)",

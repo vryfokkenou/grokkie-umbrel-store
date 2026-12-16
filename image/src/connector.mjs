@@ -445,6 +445,7 @@ function stageUpload(body) {
   const out = { ...body, mediaPath: f }; delete out.mediaBase64; return out;
 }
 
+const secretSetCalls = []; // rate limit for POST /config/webhook-secret
 // ---------- API (bearer token; Tailscale addresses only unless turned off on the setup page) ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -457,6 +458,23 @@ const server = http.createServer(async (req, res) => {
   try { if (req.method === 'POST') body = await readBody(req, 75e6); } catch (e) { return reply(res, 400, { error: e.message }); }
   await appendJsonl(P.apiLog, { at: localIso(), method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), remote, ua: req.headers['user-agent'] || null,
     chatId: body.chatId || null, dryRun: body.dryRun === true, id: body.id || null, textPreview: typeof body.text === 'string' ? body.text.slice(0, 120) : null });
+  // 0.2.1: set the Grok Bot webhook secret over the API, so it never has to go through chat or the setup page.
+  // Needs the API bearer token (checked above), the approve token, and the tailnet check (above). The value is never logged or echoed.
+  if (req.method === 'POST' && url.pathname === '/config/webhook-secret') {
+    const now = Date.now();
+    while (secretSetCalls.length && secretSetCalls[0] < now - 10 * 60000) secretSetCalls.shift();
+    if (secretSetCalls.length >= 10) { appendJsonl(P.apiLog, { at: localIso(), method: req.method, path: url.pathname, remote, denied: 'rate limited' }); return reply(res, 429, { error: 'too many attempts, wait 10 minutes' }); }
+    secretSetCalls.push(now);
+    if (!safeEq(req.headers['x-approve-token'], approveToken())) { appendJsonl(P.apiLog, { at: localIso(), method: req.method, path: url.pathname, remote, denied: 'approve token missing or wrong' }); return reply(res, 403, { error: 'approve token missing or wrong (send it as X-Approve-Token)' }); }
+    const secret = typeof body.secret === 'string' ? body.secret.trim() : '';
+    if (!secret || secret.length > 1000 || /[\r\n]/.test(secret)) return reply(res, 400, { error: 'body must be {"secret": "..."} with a non-empty secret' });
+    const f = path.join(SECRETS, 'webhook-secret');
+    fs.writeFileSync(f, secret + '\n', { mode: 0o600 });
+    fs.chmodSync(f, 0o600);
+    appendJsonl(P.apiLog, { at: localIso(), method: req.method, path: url.pathname, remote, result: 'webhook secret saved' });
+    log('info', 'webhook secret saved through the API');
+    return reply(res, 200, { webhookSecretSet: !!webhookSecret() });
+  }
   try {
     const p = url.pathname;
     if (req.method === 'GET' && p === '/health') return reply(res, 200, health());
