@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chatPolicy, ipAllowed } from '../src/policy.mjs';
 import { decideWake } from '../src/wake.mjs';
+import { linked } from '../src/linked.mjs';
 const TG = '120363000000000001@g.us';
 const free = [{ jid: '111@g.us', label: 'Team', wakeOn: 'all' }, { jid: '222@g.us', label: 'Vendors', wakeOn: 'addressed' }];
 assert.deepEqual(chatPolicy(TG, { testGroupJid: TG, freeChats: free }).send, 'free');
@@ -23,4 +24,14 @@ assert.equal(decideWake({ ...base, chatId: TG, isTestGroup: true, wakeAll: true 
 assert.equal(decideWake({ ...base, chatId: '333@g.us' }, env).wake, null);
 assert.equal(decideWake({ ...base, isGroup: false, chatId: '2782@s.whatsapp.net' }, env).wake, 'direct_message');
 assert.equal(decideWake({ ...base, chatId: '111@g.us', wakeAll: true, ignored: true }, env).wake, null);
+// 0.2.3: linked() covers QR linking, where Baileys leaves creds.registered false but sets creds.me.id
+assert.equal(linked({ registered: false, me: { id: '27820000099:3@s.whatsapp.net' } }), true, 'QR-linked session');
+assert.equal(linked({ registered: true }), true, 'pairing-code linked session');
+assert.equal(linked({ registered: true, me: { id: '27820000099:3@s.whatsapp.net' } }), true);
+assert.equal(linked({ registered: false }), false, 'fresh session');
+assert.equal(linked({ registered: false, me: undefined }), false);
+assert.equal(linked({ registered: false, me: {} }), false);
+assert.equal(linked({}), false);
+assert.equal(linked(null), false);
+assert.equal(linked(undefined), false);
 console.log('ALL UNIT ASSERTIONS PASSED');

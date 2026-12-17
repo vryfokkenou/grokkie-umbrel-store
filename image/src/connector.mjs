@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { decideWake } from './wake.mjs';
 import { chatPolicy, ipAllowed } from './policy.mjs';
 import { startUi } from './ui.mjs';
+import { linked } from './linked.mjs';
 import QRCode from 'qrcode';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -424,7 +425,7 @@ function health() {
     wakeTest: wakeTestSummary(), time: localIso() };
 }
 let sessionCreds = null;
-const isRegistered = () => !!(sessionCreds && sessionCreds.registered) || !!readJson(path.join(SESSION, 'creds.json'), {}).registered;
+const isRegistered = () => linked(sessionCreds) || linked(readJson(path.join(SESSION, 'creds.json'), {}));
 
 // Media paths given to /send must be inside this app's media folder (never other files, e.g. secrets).
 function safeMediaPath(p) {
@@ -623,9 +624,9 @@ async function connect() {
   if (stopping) return;
   const { state: auth, saveCreds } = await useMultiFileAuthState(SESSION);
   sessionCreds = auth.creds;
-  if (MODE === 'online' && !auth.creds.registered) { connection = 'not_paired'; log('warn', 'online mode but not paired; staying idle. Open the setup page and click Link WhatsApp.'); return; }
-  if (MODE === 'pair' && !auth.creds.registered && !CONFIG.phoneNumber && pairMethod() === 'code') { connection = 'needs_phone_number'; log('warn', 'pair mode needs the phone number on the setup page'); return; }
-  if (MODE === 'pair' && auth.creds.registered) { log('info', 'already paired; switching to online'); setMode('online'); }
+  if (MODE === 'online' && !linked(auth.creds)) { connection = 'not_paired'; log('warn', 'online mode but not paired; staying idle. Open the setup page and click Link WhatsApp.'); return; }
+  if (MODE === 'pair' && !linked(auth.creds) && !CONFIG.phoneNumber && pairMethod() === 'code') { connection = 'needs_phone_number'; log('warn', 'pair mode needs the phone number on the setup page'); return; }
+  if (MODE === 'pair' && linked(auth.creds)) { log('info', 'already paired; switching to online'); setMode('online'); }
   let codeRequested = false;
   sock = makeWASocket({
     auth: { creds: auth.creds, keys: makeCacheableSignalKeyStore(auth.keys, baileysLogger) },
@@ -640,7 +641,7 @@ async function connect() {
   mySock.ev.on('groups.update', ups => { for (const u of ups) if (u.id && u.subject) groupCache.set(u.id, { subject: u.subject, at: Date.now() }); });
   mySock.ev.on('connection.update', async u => {
     if (mySock !== sock) return;
-    if (u.qr && MODE === 'pair' && !auth.creds.registered) {
+    if (u.qr && MODE === 'pair' && !linked(auth.creds)) {
       if (pairMethod() === 'qr') { pairing.qr = u.qr; pairing.qrAt = Date.now(); pairing.code = null; try { pairing.qrDataUrl = await QRCode.toDataURL(u.qr, { margin: 2, width: 320 }); } catch {} }
       else if (!codeRequested) { codeRequested = true; await issuePairingCode(mySock, u.reason || 'pairing mode started'); }
     }
@@ -648,6 +649,11 @@ async function connect() {
     if (u.connection === 'open') {
       connection = 'open'; reconnectAttempt = 0; lastOpenAt = localIso();
       refreshMe(mySock.user);
+      // 0.2.3: after QR linking Baileys leaves creds.registered false; record it so the saved session is consistent.
+      if (!auth.creds.registered && (auth.creds.me?.id || mySock.user?.id)) {
+        auth.creds.registered = true;
+        try { await saveCreds(); } catch (e) { log('warn', 'could not save linked mark', { err: e.message }); }
+      }
       log('info', 'connected to WhatsApp', { me: digits(me.id), lid: me.lid ? digits(me.lid) : null });
       checkResumeGap('after reconnect');
       try { fs.unlinkSync(P.pairingCode); } catch {}
@@ -667,11 +673,11 @@ async function connect() {
       if (code === DisconnectReason.loggedOut) return onLoggedOut();
       if (code === DisconnectReason.connectionReplaced) { await alert('connection_replaced', { message: 'Another client took over this linked session. Not reconnecting automatically.' }, true); return; }
       if (code === DisconnectReason.forbidden || code === DisconnectReason.multideviceMismatch) { await alert('connection_refused', { statusCode: code, message: 'WhatsApp refused the connection. Not reconnecting automatically.' }, true); return; }
-      if (MODE === 'pair' && !auth.creds.registered && code !== DisconnectReason.restartRequired && pairing.startedAt && Date.now() - pairing.startedAt > 5 * 60000) {
+      if (MODE === 'pair' && !linked(auth.creds) && code !== DisconnectReason.restartRequired && pairing.startedAt && Date.now() - pairing.startedAt > 5 * 60000) {
         log('warn', 'linking not finished within 5 minutes; stopped. Click Link WhatsApp again on the setup page.');
         setMode('online'); connection = 'not_paired'; pairing.qr = null; pairing.qrDataUrl = null; pairing.code = null; return;
       }
-      if (MODE === 'pair' && !auth.creds.registered && code !== DisconnectReason.restartRequired) {
+      if (MODE === 'pair' && !linked(auth.creds) && code !== DisconnectReason.restartRequired) {
         // pairing code expired or socket dropped before linking; issue a new code (rate-limited)
         setTimeout(connect, 3000); return;
       }
