@@ -20,6 +20,7 @@ import { decideWake } from './wake.mjs';
 import { chatPolicy, ipAllowed } from './policy.mjs';
 import { startUi } from './ui.mjs';
 import { linked } from './linked.mjs';
+import { createWatch, normalizeAlertNumber } from './unanswered.mjs';
 import QRCode from 'qrcode';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -38,7 +39,8 @@ const DEFAULTS = {
 // User settings, edited on the setup page and stored in DATA/settings.json (never in git or the image).
 const SETTINGS_DEFAULTS = {
   phoneNumber: '', webhookUrl: '', testGroupName: 'test grok setup', testGroupJid: null,
-  freeChats: [], ignoreGroupNames: ['TSK Surf EXPERIENCE'], apiTailnetOnly: true, publicApiBase: ''
+  freeChats: [], ignoreGroupNames: ['TSK Surf EXPERIENCE'], apiTailnetOnly: true, publicApiBase: '',
+  alertNumber: '' // 0.2.4: WhatsApp number that gets the backup alert when Grok Bot cannot be reached (empty = off)
 };
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 const CONFIG = { ...DEFAULTS, ...SETTINGS_DEFAULTS };
@@ -51,7 +53,8 @@ const P = {
   mode: path.join(DATA, 'mode'), pid: path.join(DATA, 'connector.pid'),
   pairingCode: path.join(DATA, 'pairing-code.txt'), pending: path.join(DATA, 'queue', 'pending.json'),
   sendCount: path.join(DATA, 'send-count.json'), apiLog: path.join(DATA, 'logs', 'api-requests.jsonl'),
-  webhookLog: path.join(DATA, 'logs', 'webhook.jsonl'), webhookFailed: path.join(DATA, 'queue', 'webhook-failed.jsonl')
+  webhookLog: path.join(DATA, 'logs', 'webhook.jsonl'), webhookFailed: path.join(DATA, 'queue', 'webhook-failed.jsonl'),
+  unanswered: path.join(DATA, 'unanswered.json')
 };
 for (const d of [DATA, P.logs, P.media, P.queue, path.join(P.media, 'outbox')]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 fs.mkdirSync(SECRETS, { recursive: true, mode: 0o700 });
@@ -181,6 +184,120 @@ async function postWebhook(payload) {
   log('error', 'webhook delivery failed, saved to queue/webhook-failed.jsonl', { eventType: payload.eventType });
   return { ok: false, status: lastWebhookStatus };
 }
+// 0.2.4: one attempt, 20 s timeout. Used for safety-net retries and unanswered alerts.
+async function postWebhookOnce(payload, timeoutMs = 20000) {
+  payload.source = 'grokkie-whatsapp-connector';
+  payload.connectorVersion = VERSION;
+  payload.sentAt = localIso();
+  payload.localApi = { base: CONFIG.publicApiBase || null, auth: 'Authorization: Bearer <Grokkie API token>; /approve and /reject also need X-Approve-Token', note: 'Reach this over Tailscale. Media paths in this payload are inside the app; fetch them with GET /media?path=...' };
+  const tag = { eventType: payload.eventType, alertType: payload.alertType || null, retry: payload.retry === true, chatId: payload.chatId || null };
+  if (!CONFIG.webhookUrl || !webhookSecret()) {
+    await appendJsonl(P.webhookLog, { at: localIso(), ...tag, error: 'webhook not configured on the setup page' });
+    return { ok: false, status: 'webhook not configured' };
+  }
+  try {
+    const res = await fetch(CONFIG.webhookUrl, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + webhookSecret() }, body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs) });
+    lastWebhookAt = localIso(); lastWebhookStatus = res.status;
+    const txt = (await res.text()).slice(0, 300);
+    await appendJsonl(P.webhookLog, { at: localIso(), ...tag, status: res.status, attempt: 1, response: txt });
+    return { ok: res.ok, status: res.status };
+  } catch (e) {
+    lastWebhookStatus = 'error: ' + e.message;
+    await appendJsonl(P.webhookLog, { at: localIso(), ...tag, error: e.message, attempt: 1 });
+    return { ok: false, status: 'error: ' + e.message };
+  }
+}
+
+// ---------- 0.2.4: unanswered-message safety net ----------
+let watch = createWatch(readJson(P.unanswered, {}));
+const watchSummary = () => { const w = watch.summary(); return { ...w, lastUnansweredAlertAt: w.lastUnansweredAlertAt ? localIso(new Date(w.lastUnansweredAlertAt)) : null, lastBackupAlertAt: w.lastBackupAlertAt ? localIso(new Date(w.lastBackupAlertAt)) : null }; };
+const saveWatch = () => { try { writeJsonAtomic(P.unanswered, watch.toJSON()); } catch (e) { log('error', 'could not save unanswered state', { err: e.message }); } };
+const alertNumberSet = () => !!CONFIG.alertNumber;
+const hhmm = ms => { const x = sast(new Date(ms)); return pad(x.getUTCHours()) + ':' + pad(x.getUTCMinutes()); };
+// Phone-number and LID forms of a chat can both appear; treat them as the same chat when marking handled.
+function chatAliases(chatId) {
+  const out = [chatId];
+  try {
+    const c = credsMe();
+    if (c.id && c.lid) {
+      if (areJidsSameUser(chatId, c.id)) out.push(jidNormalizedUser(c.lid));
+      if (areJidsSameUser(chatId, c.lid)) out.push(jidNormalizedUser(c.id));
+    }
+  } catch {}
+  return out;
+}
+function watchForwarded(recs, payload) {
+  try { watch.track(recs, payload, chatAliases(recs[0].chatId)); saveWatch(); } catch (e) { log('error', 'could not track forwarded message', { err: e.message }); }
+}
+function watchHandled(chatId) {
+  try { const n = watch.markHandled(chatAliases(chatId)); if (n) { saveWatch(); log('info', 'reply recorded, messages marked handled', { chatId, count: n }); } } catch (e) { log('error', 'could not mark handled', { err: e.message }); }
+}
+
+// Backup: WhatsApp from Grokkie straight to the alert number. Never forwarded to the webhook, never marks anything handled.
+async function sendBackupWhatsApp(text, kind) {
+  if (!alertNumberSet()) { log('warn', 'backup WhatsApp not sent: alert number not set', { kind }); return { sent: false, reason: 'alert number not set' }; }
+  if (!sock || connection !== 'open') { log('warn', 'backup WhatsApp not sent: WhatsApp not connected', { kind }); return { sent: false, reason: 'WhatsApp not connected' }; }
+  try {
+    const r = await pacedSend({ chatId: CONFIG.alertNumber + '@s.whatsapp.net', text, via: 'backup-alert' });
+    watch.noteBackupSent(kind); saveWatch();
+    log('warn', 'backup WhatsApp sent to the alert number', { kind, messageId: r.messageId });
+    return { sent: true, messageId: r.messageId };
+  } catch (e) { log('error', 'backup WhatsApp failed', { kind, err: e.message }); return { sent: false, reason: e.message }; }
+}
+async function backupOnWebhookFailure(info) {
+  if (!alertNumberSet()) { log('warn', 'webhook failed and no alert number is set, so no backup WhatsApp', { what: info.what }); return; }
+  const d = watch.backupDecision(); saveWatch();
+  if (d === 'skip') { log('warn', 'backup WhatsApp skipped (rate limit)', { what: info.what }); return; }
+  if (d === 'still') return sendBackupWhatsApp('Grokkie still cannot reach Grok Bot. Messages may be waiting without an answer. Please check.', 'still_unreachable');
+  const chat = info.chatName || info.chatId || 'a chat';
+  const sender = info.senderName || (info.senderNumber ? '+' + info.senderNumber : 'someone');
+  const text = info.what === 'alert'
+    ? 'Grokkie could not reach Grok Bot to report an unanswered message in ' + chat + '. Please check.'
+    : 'Grokkie could not reach Grok Bot to answer a message in ' + chat + ' from ' + sender + ' at ' + hhmm(info.at || Date.now()) + '. Please check.';
+  return sendBackupWhatsApp(text, 'unreachable');
+}
+async function testAlertNumber() {
+  if (!alertNumberSet()) return { error: 'No alert number saved. Enter it under Settings, "Alert WhatsApp number", and save first.' };
+  if (!sock || connection !== 'open') return { error: 'WhatsApp is not connected, so the test could not be sent.' };
+  try {
+    const r = await pacedSend({ chatId: CONFIG.alertNumber + '@s.whatsapp.net', text: 'Grokkie test: this is the alert number. If Grok Bot cannot be reached, alerts like this will arrive here.', via: 'alert-number-test' });
+    return { sent: true, messageId: r.messageId };
+  } catch (e) { return { error: 'The test could not be sent: ' + e.message }; }
+}
+
+let watchBusy = false;
+async function unansweredTick() {
+  if (watchBusy) return;
+  watchBusy = true;
+  try {
+    const { retries, alerts } = watch.due();
+    if (retries.length || alerts.length) saveWatch();
+    for (const b of retries) {
+      const open = b.msgs.filter(m => !m.handledAt && !m.doneAt);
+      log('warn', 'no reply within 2 minutes; posting the message to Grok Bot again', { chatId: b.chatId, messages: open.length });
+      const payload = { ...JSON.parse(JSON.stringify(b.payload)), retry: true, retryOf: b.payload.messageId || null, firstSentAt: localIso(new Date(b.createdAt)) };
+      const r = await postWebhookOnce(payload);
+      b.retryResult = r.ok ? 'ok' : String(r.status); saveWatch();
+      if (!r.ok && !b.dryRun) { const last = b.msgs[b.msgs.length - 1]; await backupOnWebhookFailure({ what: 'retry', chatId: b.chatId, chatName: b.chatName, senderName: last.senderName, senderNumber: last.senderNumber, at: last.receivedAt }); }
+    }
+    for (const a of alerts) {
+      const first = a.messages[0];
+      log('warn', 'message still unanswered after the retry; alerting Grok Bot', { chatId: a.chatId, count: a.messages.length });
+      const payload = {
+        eventType: 'alert', alertType: 'unanswered', type: 'unanswered', dryRun: !!a.dryRun,
+        chatId: a.chatId, chatName: a.chatName, count: a.messages.length,
+        senderName: first.senderName, senderNumber: first.senderNumber, text: first.text, receivedAt: first.receivedAt,
+        messages: a.messages,
+        message: a.messages.length + ' message(s) in ' + (a.chatName || a.chatId) + ' got no reply from Grok Bot within about 4 minutes, even after the app sent them again. Please check and answer.'
+      };
+      const r = await postWebhookOnce(payload);
+      if (!r.ok && !a.dryRun) await backupOnWebhookFailure({ what: 'alert', chatId: a.chatId, chatName: a.chatName });
+    }
+  } catch (e) { log('error', 'unanswered check failed', { err: e.message }); }
+  finally { watchBusy = false; }
+}
+setInterval(unansweredTick, 5000);
+
 const lastAlertAt = {};
 async function alert(alertType, details = {}, force = false) {
   const t = Date.now();
@@ -349,7 +466,11 @@ async function flushBatch(chatId) {
   };
   if (dryRun) payload.probe = { note: 'dry run: nothing may be sent. To prove the API is reachable, call GET ' + (CONFIG.publicApiBase || '<api base>') + '/health?probe=' + (last.probeId || 'dryrun') + ' and/or POST /send with "dryRun": true.', probeId: last.probeId || null };
   for (const r of b.recs) r.forwarded = true;
-  await postWebhook(payload);
+  // Dry runs (/dev/fake-inbound) are not watched, except in a local test (GROKKIE_TEST_WATCH_DRYRUN=1, never set in the image).
+  const watched = !dryRun || process.env.GROKKIE_TEST_WATCH_DRYRUN === '1';
+  if (watched) watchForwarded(b.recs, payload);
+  const res = await postWebhook(payload);
+  if (watched && !(res && res.ok)) await backupOnWebhookFailure({ what: 'original', chatId, chatName: last.chatName, senderName: last.senderName, senderNumber: last.senderNumber, at: Date.now() });
 }
 function MEDIA_TYPES(r) { return r.mediaPath ? r.type : null; }
 
@@ -422,7 +543,7 @@ function health() {
   return { ok: true, version: VERSION, mode: MODE, connection, paired: isRegistered(), me: me.id ? digits(me.id) : null,
     testGroupJid: state.testGroupJid, freeChats: (CONFIG.freeChats || []).map(c => c.jid), myLid: me.lid ? digits(me.lid) : null, lastFreeze: state.lastFreeze || null, lastOpenAt, disconnectedSince, lastInboundAt, lastWebhookAt, lastWebhookStatus,
     webhookConfigured: !!(CONFIG.webhookUrl && webhookSecret()), sendsToday: sendsToday(), dailySendCap: CONFIG.dailySendCap, pendingCount: st.items.filter(i => i.status === 'pending').length,
-    wakeTest: wakeTestSummary(), time: localIso() };
+    wakeTest: wakeTestSummary(), ...watchSummary(), alertNumberSet: alertNumberSet(), time: localIso() };
 }
 let sessionCreds = null;
 const isRegistered = () => linked(sessionCreds) || linked(readJson(path.join(SESSION, 'creds.json'), {}));
@@ -493,8 +614,9 @@ const server = http.createServer(async (req, res) => {
       const pol = policyFor(body.chatId, subject);
       const free = pol.send === 'free' || (body.dryRun === true && body.chatId === CONFIG.dryRunTestGroupJid);
       if (body.dryRun === true) return reply(res, 200, { result: 'dry_run', wouldDo: p === '/queue' || !free ? 'queue_for_approval' : 'send_now', policy: pol, sent: false });
-      if (p === '/send' && free) { const r = await pacedSend({ ...body, via: 'free-chat-auto' }); return reply(res, 200, { result: 'sent', ...r }); }
+      if (p === '/send' && free) { const r = await pacedSend({ ...body, via: 'free-chat-auto' }); watchHandled(body.chatId); return reply(res, 200, { result: 'sent', ...r }); }
       const item = addPending(body, p === '/queue' ? 'queued on request' : 'approval chat: needs Hermann approval');
+      watchHandled(body.chatId);
       return reply(res, 202, { result: 'queued', id: item.id, note: 'Not sent. Waiting for Hermann to approve the exact wording in the Grok Bot chat.' });
     }
     if (req.method === 'POST' && (p === '/approve' || p === '/reject')) {
@@ -817,6 +939,7 @@ startUi({
   saveSettings, startPairing, listGroups: q => listGroups(q),
   revealToken: which => which === 'approve' ? approveToken() : apiToken(),
   rotateToken: which => rotateToken(which === 'approve' ? 'approve-token' : 'api-token'),
+  testAlertNumber,
   wakeTest: { start: () => startWakeTest({}), stop: () => stopWakeTest('stopped on the setup page'), get: () => readJson(P.wakeTest, null) },
   pending: () => pendingStore().items.slice(-30).reverse(),
   recentWebhooks: () => { try { return fs.readFileSync(P.webhookLog, 'utf8').trim().split('\n').slice(-15).reverse().map(l => JSON.parse(l)); } catch { return []; } }
@@ -827,6 +950,7 @@ function saveSettings(input) {
   const next = { ...SETTINGS_DEFAULTS, ...cur };
   const str = v => String(v ?? '').trim();
   if ('phoneNumber' in input) next.phoneNumber = str(input.phoneNumber).replace(/[^0-9]/g, '');
+  if ('alertNumber' in input) next.alertNumber = normalizeAlertNumber(input.alertNumber);
   if ('webhookUrl' in input) { const u = str(input.webhookUrl); if (u && !/^https:\/\//.test(u)) throw new Error('webhook URL must start with https://'); next.webhookUrl = u; }
   if ('testGroupName' in input) next.testGroupName = str(input.testGroupName);
   if ('testGroupJid' in input) { const j = str(input.testGroupJid); if (j && !/@g\.us$/.test(j)) throw new Error('test group id must end in @g.us'); next.testGroupJid = j || null; }

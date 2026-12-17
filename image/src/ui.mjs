@@ -51,6 +51,7 @@ export function startUi(h) {
       if (req.method === 'POST' && p === '/ui/token') { const b = await body(req); const which = b.which === 'approve' ? 'approve' : 'api'; return json(res, 200, { which, token: b.rotate === true ? h.rotateToken(which) : h.revealToken(which) }); }
       if (req.method === 'POST' && p === '/ui/wake-test/start') return json(res, 200, h.wakeTest.start());
       if (req.method === 'POST' && p === '/ui/wake-test/stop') return json(res, 200, h.wakeTest.stop());
+      if (req.method === 'POST' && p === '/ui/test-alert-number') return json(res, 200, await h.testAlertNumber());
       if (req.method === 'POST' && p === '/ui/logout') return json(res, 200, { ok: true }, { 'set-cookie': 'gk_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
       return json(res, 404, { error: 'unknown' });
     } catch (e) { return json(res, 400, { error: e.message }); }
@@ -103,6 +104,7 @@ const PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 '</div>' +
 '<div class="card"><details><summary>More info: drafts waiting and recent posts to Grok Bot</summary>' +
 '<h3>Drafts waiting for approval <span class="hint" id="pendCount"></span></h3><div id="pending" class="scroll"></div>' +
+'<h3>Unanswered messages</h3><div id="unans" class="more"></div>' +
 '<h3>Recent posts to Grok Bot</h3><div id="hooks" class="scroll"></div></details></div>' +
 '</section>' +
 '<section class="tab" id="tab-link"><div class="card"><h2>Link WhatsApp</h2><div id="pairBox"></div>' +
@@ -117,6 +119,7 @@ const PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 '</div><div>' +
 '<label>Test group id</label><input id="testGroupJid" type="text" placeholder="1203...@g.us"><div class="hint">Grokkie replies freely here and every message wakes it.</div>' +
 '<label>Groups to ignore completely (one name per line)</label><textarea id="ignoreGroupNames" rows="3"></textarea><div class="hint">Grokkie never reacts to messages in these groups.</div>' +
+'<label>Alert WhatsApp number</label><input id="alertNumber" type="text" placeholder="27..."><div class="hint">Your own WhatsApp number, digits only with country code. If Grokkie cannot reach Grok Bot, it sends a short WhatsApp here. Leave empty to switch this off.</div>' +
 '</div></div>' +
 '<button onclick="save()">Save settings</button>' +
 '<details><summary>More info</summary><div class="more">The webhook secret is under Advanced. Saving here does not change it.</div></details>' +
@@ -127,6 +130,8 @@ const PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 '<section class="tab" id="tab-tests"><div class="card"><h2>Wake test</h2><div class="hint">Sends 8 test messages to Grok Bot, one every 20 minutes, and times the answers. Nothing is sent on WhatsApp.</div>' +
 '<div id="wt" class="scroll"></div><button onclick="wt(\'start\')">Start wake test</button><button class="grey" onclick="wt(\'stop\')">Stop</button>' +
 '<details><summary>More info</summary><div class="more">The whole test takes about 2.5 hours. You can close this page; the test keeps running on the Umbrel.</div></details>' +
+'</div><div class="card"><h2>Test alert number</h2><div class="hint">Sends one test WhatsApp from Grokkie to the alert number saved under Settings.</div>' +
+'<button onclick="testAlert()">Test alert number</button><div id="alertTest" class="hint"></div>' +
 '</div></section>' +
 '<section class="tab" id="tab-advanced"><div class="card"><h2>Advanced</h2><div class="hint">Rarely needed. Change these only when Grok Bot asks you to.</div>' +
 '<label>Grok Bot webhook secret</label><input id="webhookSecret" type="password" autocomplete="off" placeholder="leave empty to keep the saved one"><div class="hint" id="secretState"></div>' +
@@ -171,10 +176,11 @@ $('dot').className='dot '+level;$('big').textContent=big;
 $('action').style.display=text?'block':'none';$('action').className='action '+(level==='red'?'red':'');$('actionText').textContent=text;
 $('actionBtn').style.display=tab?'inline-block':'none';$('actionBtn').dataset.tab=tab;$('actionBtn').textContent=btn;
 $('pendCount').textContent='('+esc(s.pendingCount??0)+')';
+$('unans').innerHTML=(s.alertNumberSet?'':'<p class="warn">Alert number not set</p>')+'<p>Unanswered messages being watched: <b>'+esc(s.unansweredWatching??0)+'</b><br>Last unanswered alert to Grok Bot: '+when(s.lastUnansweredAlertAt)+'<br>Last backup WhatsApp to the alert number: '+when(s.lastBackupAlertAt)+'</p>';
 }
 async function refresh(first){let d;try{d=await api('/ui/status')}catch(e){return}show(true);const s=d.status;
 drawStatus(s);
-if(first||!loaded){const st=d.settings;for(const k of ['phoneNumber','webhookUrl','publicApiBase','testGroupJid'])$(k).value=st[k]||'';$('apiTailnetOnly').checked=!!st.apiTailnetOnly;$('ignoreGroupNames').value=(st.ignoreGroupNames||[]).join('\n');free=(st.freeChats||[]).slice();drawFree();loaded=true}
+if(first||!loaded){const st=d.settings;for(const k of ['phoneNumber','webhookUrl','publicApiBase','testGroupJid','alertNumber'])$(k).value=st[k]||'';$('apiTailnetOnly').checked=!!st.apiTailnetOnly;$('ignoreGroupNames').value=(st.ignoreGroupNames||[]).join('\n');free=(st.freeChats||[]).slice();drawFree();loaded=true}
 $('secretState').innerHTML=d.settings.webhookSecretSet?'<span class="ok">A secret is saved.</span>':'<span class="bad">No secret saved yet.</span>';
 const pr=s.pairing||{};let pb='';if(s.paired)pb='<p class="ok">Linked'+(s.me?' as +'+esc(s.me):'')+'. Nothing to do here.</p>';else if(s.mode==='pair'&&pr.method==='code'&&pr.code)pb='<p>Type this code on the Grokkie phone:</p><div class="code">'+esc(pr.code)+'</div>';else if(s.mode==='pair'&&pr.method==='qr'&&pr.qrDataUrl)pb='<p>Scan this with the Grokkie phone:</p><img alt="QR code" src="'+esc(pr.qrDataUrl)+'">';else if(s.mode==='pair')pb='<p>Getting a code from WhatsApp...</p>';else pb='<p>Not linked yet. Choose how to link below.</p>';$('pairBox').innerHTML=pb;
 $('pairButtons').style.display=s.paired?'none':'block';
@@ -184,12 +190,13 @@ $('hooks').innerHTML=d.webhooks.length?'<table>'+d.webhooks.map(x=>'<tr><td>'+es
 function drawFree(){$('free').innerHTML=free.map((c,i)=>'<div class="row"><input type="text" placeholder="chat id (...@g.us)" value="'+esc(c.jid)+'" oninput="free['+i+'].jid=this.value"><input type="text" placeholder="name" value="'+esc(c.label)+'" oninput="free['+i+'].label=this.value"><select onchange="free['+i+'].wakeOn=this.value"><option value="addressed"'+(c.wakeOn!=='all'?' selected':'')+'>wake when addressed</option><option value="all"'+(c.wakeOn==='all'?' selected':'')+'>wake on every message</option></select><button class="red" onclick="free.splice('+i+',1);drawFree()">x</button></div>').join('')||'<p class="hint">No extra free chats.</p>'}
 function addFree(){free.push({jid:'',label:'',wakeOn:'addressed'});drawFree()}
 async function saveFree(){try{const r=await api('/ui/settings',{freeChats:free});free=r.settings.freeChats;drawFree();toast('Free chats saved')}catch(e){toast(e.message)}}
-async function save(){try{await api('/ui/settings',{phoneNumber:$('phoneNumber').value,webhookUrl:$('webhookUrl').value,publicApiBase:$('publicApiBase').value,testGroupJid:$('testGroupJid').value,ignoreGroupNames:$('ignoreGroupNames').value});toast('Saved');refresh()}catch(e){toast(e.message)}}
+async function save(){try{await api('/ui/settings',{phoneNumber:$('phoneNumber').value,webhookUrl:$('webhookUrl').value,publicApiBase:$('publicApiBase').value,testGroupJid:$('testGroupJid').value,alertNumber:$('alertNumber').value,ignoreGroupNames:$('ignoreGroupNames').value});toast('Saved');refresh()}catch(e){toast(e.message)}}
 async function saveAdv(){try{await api('/ui/settings',{webhookSecret:$('webhookSecret').value,apiTailnetOnly:$('apiTailnetOnly').checked});$('webhookSecret').value='';toast('Saved');refresh()}catch(e){toast(e.message)}}
 async function pair(m){try{const r=await api('/ui/pair',{method:m});if(r.error)toast(r.error);else toast('Linking started');refresh()}catch(e){toast(e.message)}}
 async function groups(){try{const r=await api('/ui/groups');$('groups').innerHTML='<table>'+r.groups.map(g=>'<tr><td>'+esc(g.subject)+'</td><td class="mono">'+esc(g.jid)+'</td><td>'+esc(g.policy.reason)+'</td></tr>').join('')+'</table>'}catch(e){toast(e.message)}}
 async function tok(w){try{const r=await api('/ui/token',{which:w});$('tok').innerHTML='<p>'+(w==='api'?'API token':'Approve token')+': <span class="mono">'+esc(r.token)+'</span></p>'}catch(e){toast(e.message)}}
 async function rot(w){if(!confirm('Make a new '+w+' token? Grok Bot stops working until it gets the new one.'))return;try{const r=await api('/ui/token',{which:w,rotate:true});$('tok').innerHTML='<p>New '+w+' token: <span class="mono">'+esc(r.token)+'</span></p>'}catch(e){toast(e.message)}}
 async function wt(a){try{const r=await api('/ui/wake-test/'+a,{});if(r.error)toast(r.error);refresh()}catch(e){toast(e.message)}}
+async function testAlert(){if(!confirm('Send one test WhatsApp to the saved alert number?'))return;try{const r=await api('/ui/test-alert-number',{});$('alertTest').textContent=r.error?r.error:'Test sent. Check WhatsApp on the alert number.'}catch(e){$('alertTest').textContent=e.message}}
 refresh(true);setInterval(()=>{if($('app').style.display!=='none')refresh()},4000);
 ` + '<\/script></body></html>';

@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Grokkie WhatsApp
-version: "0.2.3"
+version: "0.2.4"
 tagline: Keeps Grokkie's WhatsApp linked and talking to Grok Bot, day and night
 icon: https://raw.githubusercontent.com/vryfokkenou/grokkie-umbrel-store/main/bitcoin-ekasi-grokkie-whatsapp/icon.svg
 description: >-
@@ -22,9 +22,7 @@ description: >-
   and run a wake test. The app keeps all its data in its own folder and touches
   nothing else on this Umbrel.
 releaseNotes: >-
-  Fixes linking with a QR code. After a QR code link the app wrongly showed "WhatsApp not linked", and after a restart it would have stayed idle instead of reconnecting. A session linked with a QR code is now recognised as linked, so the Status tab is correct and the app reconnects after a restart. Nothing else changes.
-  The setup page is now split into five short tabs in a menu on the left: Status, Link WhatsApp, Settings, Tests and Advanced. Status shows a short card with big plain words and a green, amber or red dot, and says what to do when something needs attention. Longer help sits behind "More info". Everything works exactly as before.
-  Adds a way for Grok Bot to save the Grok Bot webhook secret through the app's API, using the approve token, so the secret never has to be typed into a chat. The secret is never shown or written to the logs.
+  Adds a safety net for unanswered messages. If a message was sent to Grok Bot and gets no reply within 2 minutes, the app sends it to Grok Bot again. If there is still no reply about 2 minutes later, the app tells Grok Bot that the message is unanswered. If the app cannot reach Grok Bot at all, Grokkie sends a short WhatsApp straight to your alert number, at most once every 15 minutes. After updating, open Settings and enter your WhatsApp number under "Alert WhatsApp number". Leave it empty to keep this backup switched off. The Tests tab has a "Test alert number" button that sends one test WhatsApp to that number. The Status tab, under More info, shows how many unanswered messages are being watched and when the last alerts went out. The app is also stricter about when it calls WhatsApp linked, so a pairing code that was asked for but not yet typed in on the phone is not counted as linked. Your current link stays as it is, and you do not need to link WhatsApp again.
 developer: Bitcoin Ekasi
 website: https://bitcoinekasi.com
 dependencies: []
