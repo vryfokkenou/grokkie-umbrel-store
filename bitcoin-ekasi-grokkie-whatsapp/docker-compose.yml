@@ -7,7 +7,7 @@ services:
       APP_PORT: 3000
 
   web:
-    image: ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.3@sha256:b2cc1a526b9e01741da482fd9157228fe95582e9096e721b3a28bbc8a13ec29e
+    image: ghcr.io/vryfokkenou/grokkie-whatsapp-umbrel:0.2.4@sha256:19654b021b870ee2c3c94d126d36b3f42220d774f40863cfd8355e0b3e305196
     user: "1000:1000"
     init: true
     restart: on-failure
