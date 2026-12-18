@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: social
 name: Grokkie WhatsApp
-version: "0.2.4"
+version: "0.2.5"
 tagline: Keeps Grokkie's WhatsApp linked and talking to Grok Bot, day and night
 icon: https://raw.githubusercontent.com/vryfokkenou/grokkie-umbrel-store/main/bitcoin-ekasi-grokkie-whatsapp/icon.svg
 description: >-
@@ -22,7 +22,7 @@ description: >-
   and run a wake test. The app keeps all its data in its own folder and touches
   nothing else on this Umbrel.
 releaseNotes: >-
-  Adds a safety net for unanswered messages. If a message was sent to Grok Bot and gets no reply within 2 minutes, the app sends it to Grok Bot again. If there is still no reply about 2 minutes later, the app tells Grok Bot that the message is unanswered. If the app cannot reach Grok Bot at all, Grokkie sends a short WhatsApp straight to your alert number, at most once every 15 minutes. After updating, open Settings and enter your WhatsApp number under "Alert WhatsApp number". Leave it empty to keep this backup switched off. The Tests tab has a "Test alert number" button that sends one test WhatsApp to that number. The Status tab, under More info, shows how many unanswered messages are being watched and when the last alerts went out. The app is also stricter about when it calls WhatsApp linked, so a pairing code that was asked for but not yet typed in on the phone is not counted as linked. Your current link stays as it is, and you do not need to link WhatsApp again.
+  Adds more to the app's daily message log, so there is a full record to look back on, for example while testing. The log now also records people being added to a group, removed from a group, or leaving it; edited messages, with the new wording and the earlier wording when the app still has it; and votes in polls, with the chosen option. These are only written to the log: they do not wake Grok Bot and do not change how Grokkie replies. Grok Bot can now read the stored log back through a new read-only API call, GET /logs, using the same API token as before. It can be filtered by chat and by day or time range. There is no way through the API to change or delete the log. Everything from 0.2.4 stays the same, including the safety net for unanswered messages and the alert number. You do not need to link WhatsApp again.
 developer: Bitcoin Ekasi
 website: https://bitcoinekasi.com
 dependencies: []

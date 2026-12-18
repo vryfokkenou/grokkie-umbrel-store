@@ -21,6 +21,7 @@ import { chatPolicy, ipAllowed } from './policy.mjs';
 import { startUi } from './ui.mjs';
 import { linked } from './linked.mjs';
 import { createWatch, normalizeAlertNumber } from './unanswered.mjs';
+import { memberEvents, editedContent, pollOptions, pollVoteInfo, readLogs } from './logevents.mjs';
 import QRCode from 'qrcode';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -382,6 +383,68 @@ async function handleRaw(m, upsertType) {
   await handleRecord(rec);
 }
 
+// ---------- 0.2.5: extra log events (logged only; they never wake Grok Bot and never change replies) ----------
+// Member changes, edits and poll votes are written to the same daily file logs/messages-YYYY-MM-DD.jsonl,
+// with direction 'event' so they are easy to tell apart from messages.
+async function chatFields(jid) {
+  const isGroup = !!isJidGroup(jid);
+  const subject = isGroup ? await groupSubject(jid) : null;
+  return { chatId: jid, chatName: isGroup ? subject : null, isGroup, isTestGroup: isGroup && isTestGroup(jid, subject), ignored: isGroup && isIgnored(subject) };
+}
+async function appendEvent(rec) {
+  if (rec.ignored && !CONFIG.logIgnored) return;
+  await appendJsonl(path.join(P.logs, 'messages-' + localDay() + '.jsonl'), rec);
+}
+async function onGroupParticipants(u) {
+  try {
+    const evs = memberEvents(u);
+    if (!evs.length) return;
+    const cf = await chatFields(u.id);
+    for (const e of evs) await appendEvent({ at: localIso(), loggedAt: localIso(), direction: 'event', ...cf, ...e });
+  } catch (e) { log('error', 'could not log member change', { err: e.message }); }
+}
+async function onMessagesUpdate(updates) {
+  for (const u of updates || []) {
+    try {
+      const key = (u && u.key) || {};
+      const jid = key.remoteJid;
+      if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) continue;
+      const upd = u.update || {};
+      const edited = editedContent(upd, normalizeMessageContent);
+      if (edited) {
+        const cf = await chatFields(jid);
+        const orig = msgCache.get(key.id);
+        const senderJid = key.fromMe ? me.id : (cf.isGroup ? key.participant : jid);
+        const pn = [senderJid, key.participantAlt, key.remoteJidAlt].filter(Boolean).find(j => j.endsWith('@s.whatsapp.net'));
+        const ctype = getContentType(edited);
+        const ts = Number(upd.messageTimestamp || 0) * 1000;
+        await appendEvent({
+          at: localIso(ts ? new Date(ts) : now()), loggedAt: localIso(), direction: 'event', event: 'edit', type: 'edit', ...cf,
+          messageId: key.id || null, fromMe: !!key.fromMe,
+          senderJid: senderJid || null, senderName: key.fromMe ? 'Grokkie' : ((orig && orig.pushName) || null), senderNumber: digits(pn || senderJid) || null,
+          text: textOf(edited), newType: ctype || null,
+          previousText: orig ? textOf(normalizeMessageContent(orig.message)) : null
+        });
+      }
+      if (Array.isArray(upd.pollUpdates) && upd.pollUpdates.length) {
+        const cf = await chatFields(jid);
+        const pollMsg = msgCache.get(key.id);
+        const poll = pollMsg ? pollOptions(normalizeMessageContent(pollMsg.message)) : null;
+        for (const pu of upd.pollUpdates) {
+          const v = pollVoteInfo(pu, poll);
+          v.pollMessageId = key.id || null;
+          const chosen = v.selectedOptions.map((n, i) => n === null ? 'unknown option (' + v.selectedHashes[i].slice(0, 8) + ')' : n);
+          await appendEvent({
+            at: localIso(pu.senderTimestampMs ? new Date(Number(pu.senderTimestampMs)) : now()), loggedAt: localIso(), direction: 'event', event: 'poll_vote', type: 'poll_vote', ...cf,
+            ...v, senderName: v.voterFromMe ? 'Grokkie' : null, senderNumber: v.voterNumber,
+            text: v.voteRemoved ? '(vote removed)' : chosen.join(', ')
+          });
+        }
+      }
+    } catch (e) { log('error', 'could not log message update', { err: e.message }); }
+  }
+}
+
 // message ids already handled (woken or deliberately skipped), persisted so a restart or redelivery never wakes twice
 const SEEN = path.join(DATA, 'seen-ids.json');
 const seenIds = new Map(Object.entries(readJson(SEEN, {})));
@@ -600,6 +663,8 @@ const server = http.createServer(async (req, res) => {
   try {
     const p = url.pathname;
     if (req.method === 'GET' && p === '/health') return reply(res, 200, health());
+    // 0.2.5: read-only view of the daily message log. GET only; there is no route that changes or deletes logs.
+    if (req.method === 'GET' && p === '/logs') return reply(res, 200, readLogs(P.logs, Object.fromEntries(url.searchParams)));
     if (req.method === 'GET' && p === '/pending') { const st = pendingStore(); const all = url.searchParams.get('all') === '1'; return reply(res, 200, { items: all ? st.items : st.items.filter(i => i.status === 'pending') }); }
     if (req.method === 'GET' && p === '/chats') return reply(res, 200, { groups: await listGroups(url.searchParams.get('q')) });
     if (req.method === 'GET' && p === '/media') {
@@ -761,6 +826,9 @@ async function connect() {
   mySock.ev.on('creds.update', saveCreds);
   mySock.ev.on('messages.upsert', onMessages);
   mySock.ev.on('groups.update', ups => { for (const u of ups) if (u.id && u.subject) groupCache.set(u.id, { subject: u.subject, at: Date.now() }); });
+  // 0.2.5: log only (no wake, no reply)
+  mySock.ev.on('group-participants.update', onGroupParticipants);
+  mySock.ev.on('messages.update', onMessagesUpdate);
   mySock.ev.on('connection.update', async u => {
     if (mySock !== sock) return;
     if (u.qr && MODE === 'pair' && !linked(auth.creds)) {

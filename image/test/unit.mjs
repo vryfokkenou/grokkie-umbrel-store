@@ -150,4 +150,87 @@ assert.equal(normalizeAlertNumber('+27 82 123 4567'), '27821234567');
 assert.equal(normalizeAlertNumber('0027821234567'), '27821234567');
 assert.equal(normalizeAlertNumber('27821234567'), '27821234567');
 for (const bad of ['0821234567', 'abc', '27', '+27-abc-1234567', '1234567890123456']) assert.throws(() => normalizeAlertNumber(bad), /Alert WhatsApp number/, 'rejects ' + bad);
+
+// 0.2.5: extra log events and the read-only log reader
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { memberEvents, editedContent, pollOptions, pollVoteInfo, readLogs, parseTime } from '../src/logevents.mjs';
+const G = '120363000000000001@g.us';
+// member changes
+{
+  const add = memberEvents({ id: G, author: '111@lid', authorPn: '27820000001@s.whatsapp.net', action: 'add', participants: [{ id: '222@lid', phoneNumber: '27820000002@s.whatsapp.net', notify: 'Chuma' }] });
+  assert.equal(add.length, 1); assert.equal(add[0].memberAction, 'added'); assert.equal(add[0].type, 'member_added');
+  assert.equal(add[0].participant.number, '27820000002'); assert.equal(add[0].participant.name, 'Chuma'); assert.equal(add[0].authorNumber, '27820000001');
+  const left = memberEvents({ id: G, author: '222@lid', action: 'remove', participants: [{ id: '222@lid', phoneNumber: '27820000002@s.whatsapp.net' }] });
+  assert.equal(left[0].memberAction, 'left', 'author is the participant: left');
+  const leftPn = memberEvents({ id: G, author: '222@lid', authorPn: '27820000002@s.whatsapp.net', action: 'remove', participants: [{ id: '222@lid' }] });
+  assert.equal(leftPn[0].memberAction, 'left', 'author phone form matches participant');
+  const removed = memberEvents({ id: G, author: '111@lid', authorPn: '27820000001@s.whatsapp.net', action: 'remove', participants: [{ id: '222@lid' }, '333@s.whatsapp.net'] });
+  assert.equal(removed.length, 2); assert.equal(removed[0].memberAction, 'removed'); assert.equal(removed[1].memberAction, 'removed'); assert.equal(removed[1].participant.number, '333');
+  assert.equal(memberEvents({ id: G, action: 'promote', participants: [{ id: '222@lid' }] }).length, 0, 'promote is not a membership change');
+  assert.equal(memberEvents({ id: G, action: 'demote', participants: [] }).length, 0);
+}
+// edits
+{
+  const e1 = editedContent({ message: { editedMessage: { message: { conversation: 'No, Ben can\'t make it' } } } });
+  assert.equal(e1.conversation, 'No, Ben can\'t make it');
+  const e2 = editedContent({ message: { protocolMessage: { editedMessage: { extendedTextMessage: { text: 'new' } } } } });
+  assert.equal(e2.extendedTextMessage.text, 'new');
+  assert.equal(editedContent({ message: null, pollUpdates: [] }), null);
+  assert.equal(editedContent({ status: 4 }), null);
+}
+// poll votes
+{
+  const poll = pollOptions({ pollCreationMessageV3: { name: 'Coming Saturday?', options: [{ optionName: 'Yes' }, { optionName: 'No' }] } });
+  assert.deepEqual(poll, { name: 'Coming Saturday?', options: ['Yes', 'No'] });
+  assert.equal(pollOptions({ conversation: 'hi' }), null);
+  const h = s => crypto.createHash('sha256').update(Buffer.from(s)).digest();
+  const v = pollVoteInfo({ pollUpdateMessageKey: { id: 'V1', participant: '444@lid', participantAlt: '27820000004@s.whatsapp.net' }, vote: { selectedOptions: [h('No')] } }, poll);
+  assert.deepEqual(v.selectedOptions, ['No']); assert.equal(v.voteRemoved, false); assert.equal(v.voterNumber, '27820000004'); assert.equal(v.pollKnown, true);
+  const un = pollVoteInfo({ pollUpdateMessageKey: { id: 'V2' }, vote: { selectedOptions: [h('No')] } }, null);
+  assert.deepEqual(un.selectedOptions, [null]); assert.equal(un.pollKnown, false);
+  const rm = pollVoteInfo({ pollUpdateMessageKey: { id: 'V3' }, vote: { selectedOptions: [] } }, poll);
+  assert.equal(rm.voteRemoved, true);
+}
+// reader
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gk-logs-'));
+  const L = (f, rows) => fs.writeFileSync(path.join(dir, f), rows.map(r => JSON.stringify(r)).join('\n') + '\nnot json\n');
+  L('messages-2026-12-17.jsonl', [
+    { at: '2026-12-17T18:21:00+02:00', loggedAt: '2026-12-17T18:21:00+02:00', direction: 'out', chatId: G, chatName: 'test grok setup', type: 'text', text: 'steps' },
+    { at: '2026-12-17T19:00:00+02:00', loggedAt: '2026-12-17T19:00:00+02:00', direction: 'in', chatId: '999@g.us', chatName: 'Other', type: 'text', text: 'x' }
+  ]);
+  L('messages-2026-12-18.jsonl', [
+    { at: '2026-12-18T07:00:00+02:00', loggedAt: '2026-12-18T07:00:00+02:00', direction: 'event', event: 'member', type: 'member_left', chatId: G, chatName: 'test grok setup', text: 'Chuma left' },
+    { at: '2026-12-18T07:05:00+02:00', loggedAt: '2026-12-18T07:05:00+02:00', direction: 'event', event: 'edit', type: 'edit', chatId: G, chatName: 'test grok setup', text: 'No, Ben' },
+    { at: '2026-12-18T07:10:00+02:00', loggedAt: '2026-12-18T07:10:00+02:00', direction: 'event', event: 'poll_vote', type: 'poll_vote', chatId: G, chatName: 'test grok setup', text: 'Yes' },
+    { at: '2026-12-18T08:00:00+02:00', loggedAt: '2026-12-18T08:00:00+02:00', direction: 'in', chatId: G, chatName: 'test grok setup', type: 'text', text: 'hi' }
+  ]);
+  fs.writeFileSync(path.join(dir, 'webhook.jsonl'), JSON.stringify({ at: '2026-12-18T07:00:00+02:00' }) + '\n');
+  const before = fs.readdirSync(dir).map(f => f + fs.statSync(path.join(dir, f)).size).join();
+  let r = readLogs(dir, {});
+  assert.equal(r.total, 6, 'all message-log records, bad lines skipped, other logs not read');
+  assert.equal(r.records[0].text, 'steps', 'sorted by time');
+  r = readLogs(dir, { chat: G }); assert.equal(r.total, 5);
+  r = readLogs(dir, { chat: 'Test Grok Setup' }); assert.equal(r.total, 5, 'chat by name, case-insensitive');
+  r = readLogs(dir, { chat: '120363000000000001' }); assert.equal(r.total, 5, 'chat by digits');
+  r = readLogs(dir, { date: '2026-12-18' }); assert.equal(r.total, 4);
+  r = readLogs(dir, { chat: G, date: '2026-12-17' }); assert.equal(r.total, 1);
+  r = readLogs(dir, { from: '2026-12-18T07:05:00+02:00', to: '2026-12-18T07:10:00+02:00' }); assert.equal(r.total, 2, 'inclusive time range');
+  r = readLogs(dir, { from: '2026-12-18T07:05:00', to: '2026-12-18T07:10:00' }); assert.equal(r.total, 2, 'time without zone is SAST');
+  r = readLogs(dir, { from: '2026-12-18T05:05:00Z', to: '2026-12-18T05:10:00Z' }); assert.equal(r.total, 2, 'UTC time');
+  r = readLogs(dir, { from: '2026-12-17', to: '2026-12-17' }); assert.equal(r.total, 2, 'to=date means end of that day');
+  r = readLogs(dir, { event: 'member,edit,poll_vote' }); assert.equal(r.total, 3);
+  r = readLogs(dir, { event: 'message' }); assert.equal(r.total, 3);
+  r = readLogs(dir, { type: 'poll_vote' }); assert.equal(r.total, 1);
+  r = readLogs(dir, { direction: 'in' }); assert.equal(r.total, 2);
+  r = readLogs(dir, { limit: '2' }); assert.equal(r.count, 2); assert.equal(r.hasMore, true);
+  r = readLogs(dir, { limit: '2', offset: '5' }); assert.equal(r.count, 1); assert.equal(r.hasMore, false);
+  for (const bad of [{ date: 'yesterday' }, { from: 'soon' }, { limit: '0' }, { limit: 'x' }, { offset: '-1' }]) assert.throws(() => readLogs(dir, bad), e => e.status === 400, JSON.stringify(bad));
+  assert.equal(fs.readdirSync(dir).map(f => f + fs.statSync(path.join(dir, f)).size).join(), before, 'reading never changes the log files');
+  assert.equal(readLogs(path.join(dir, 'missing'), {}).total, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
 console.log('ALL UNIT ASSERTIONS PASSED');
